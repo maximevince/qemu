@@ -661,6 +661,25 @@ config ARM_SMMUV3
     select ARM_SMMUV3_ACCEL if IOMMUFD
     imply TEGRA241_CMDQV
 
+config FSL_IMX6SX
+    bool
+    default y
+    depends on TCG && ARM
+    imply I2C_DEVICES
+    select A9MPCORE
+    select IMX
+    select IMX_FEC
+    select IMX_I2C
+    select IMX_USBPHY
+    select WDT_IMX2
+    select PL310  # cache controller
+    select SDHCI
+    select USB_CHIPIDEA
+    select UNIMP
+    select AT24C
+    select IMX6SX_ADC
+    select IMX6SX_GPMI
+
 config FSL_IMX6UL
     bool
     default y

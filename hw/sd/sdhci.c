@@ -312,6 +312,15 @@ static void sdhci_reset(SDHCIState *s)
         s->norintstsen = 0x013f;
         s->errintstsen = 0x117f;
     }
+    if (object_dynamic_cast(OBJECT(s), TYPE_IMX_USDHC)) {
+        /*
+         * i.MX uSDHC SYS_CTRL resets to 0x0080800F: internal/peripheral
+         * clocks enabled, which recent U-Boot relies on (it never sets
+         * them itself on uSDHC and polls PRES_STATE.SDSTB).
+         */
+        s->clkcon = 0x800F | SDHC_CLOCK_INT_STABLE;
+        s->timeoutcon = 0x80;
+    }
 }
 
 static void sdhci_poweron_reset(DeviceState *dev)
@@ -614,6 +623,15 @@ static void sdhci_sdma_transfer_multi_blocks(SDHCIState *s)
     unsigned int begin;
     const uint16_t block_size = s->blksize & BLOCK_SIZE_MASK;
     uint32_t boundary_chk = 1 << (((s->blksize & ~BLOCK_SIZE_MASK) >> 12) + 12);
+
+    /*
+     * The i.MX uSDHC has no "SDMA buffer boundary": SDMA runs to the end of
+     * the transfer without a DMA interrupt.  U-Boot depends on that (it
+     * never reloads DS_ADDR), Linux copes with either behaviour.
+     */
+    if (object_dynamic_cast(OBJECT(s), TYPE_IMX_USDHC)) {
+        boundary_chk = 1u << 31;
+    }
     uint32_t boundary_count = boundary_chk - (s->sdmasysad % boundary_chk);
 
     if (!(s->trnmod & SDHC_TRNS_BLK_CNT_EN) || !s->blkcnt) {

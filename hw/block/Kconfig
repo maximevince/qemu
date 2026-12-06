@@ -13,6 +13,9 @@ config FDC_SYSBUS
 config SSI_M25P80
     bool
 
+config IMX6SX_GPMI
+    bool
+
 config PFLASH_CFI01
     bool
 

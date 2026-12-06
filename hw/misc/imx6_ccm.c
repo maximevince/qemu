@@ -11,6 +11,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/misc/imx6_ccm.h"
 #include "migration/vmstate.h"
 #include "qemu/log.h"
@@ -474,7 +475,7 @@ static void imx6_ccm_reset(DeviceState *dev)
     s->analog[USB_ANALOG_USB2_VBUS_DETECT] = 0x00000004;
     s->analog[USB_ANALOG_USB2_CHRG_DETECT] = 0x00000000;
     s->analog[USB_ANALOG_USB2_MISC] = 0x00000002;
-    s->analog[USB_ANALOG_DIGPROG] = 0x00630000;
+    s->analog[USB_ANALOG_DIGPROG] = s->digprog;
 
     /* all PLLs need to be locked */
     s->analog[CCM_ANALOG_PLL_ARM]   |= CCM_ANALOG_PLL_LOCK;
@@ -765,11 +766,17 @@ static void imx6_ccm_init(Object *obj)
     sysbus_init_mmio(sd, &s->container);
 }
 
+static const Property imx6_ccm_properties[] = {
+    /* DIGPROG chip id: 0x63 = i.MX6Q (default), 0x62 = i.MX6SX, ... */
+    DEFINE_PROP_UINT32("digprog", IMX6CCMState, digprog, 0x00630000),
+};
+
 static void imx6_ccm_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
     IMXCCMClass *ccm = IMX_CCM_CLASS(klass);
 
+    device_class_set_props(dc, imx6_ccm_properties);
     device_class_set_legacy_reset(dc, imx6_ccm_reset);
     dc->vmsd = &vmstate_imx6_ccm;
     dc->desc = "i.MX6 Clock Control Module";

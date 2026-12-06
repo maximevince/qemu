@@ -350,11 +350,44 @@ static void imx_eth_update(IMXFECState *s)
     }
 }
 
-static void imx_fec_do_tx(IMXFECState *s)
+static void imx_fec_do_tx(IMXFECState *s, uint32_t index)
 {
     int frame_size = 0, descnt = 0;
     uint8_t *ptr = s->frame;
-    uint32_t addr = s->tx_descriptor[0];
+    uint32_t addr, int_txb, int_txf, tdsr;
+    size_t ring;
+
+    /*
+     * The i.MX6SX FEC has three TX rings even when the enhanced (1588)
+     * descriptor format is disabled.  The Linux driver spreads traffic
+     * across them, so TDAR1/TDAR2 must drain their own ring, not ring 0.
+     */
+    switch (index) {
+    case ENET_TDAR:
+        ring    = 0;
+        int_txb = ENET_INT_TXB;
+        int_txf = ENET_INT_TXF;
+        tdsr    = ENET_TDSR;
+        break;
+    case ENET_TDAR1:
+        ring    = 1;
+        int_txb = ENET_INT_TXB1;
+        int_txf = ENET_INT_TXF1;
+        tdsr    = ENET_TDSR1;
+        break;
+    case ENET_TDAR2:
+        ring    = 2;
+        int_txb = ENET_INT_TXB2;
+        int_txf = ENET_INT_TXF2;
+        tdsr    = ENET_TDSR2;
+        break;
+    default:
+        qemu_log_mask(LOG_GUEST_ERROR, "%s: bogus value for index %x\n",
+                      __func__, index);
+        return;
+    }
+
+    addr = s->tx_descriptor[ring];
 
     while (descnt++ < IMX_MAX_DESC) {
         IMXFECBufDesc bd;
@@ -382,21 +415,21 @@ static void imx_fec_do_tx(IMXFECState *s)
             qemu_send_packet(qemu_get_queue(s->nic), s->frame, frame_size);
             ptr = s->frame;
             frame_size = 0;
-            s->regs[ENET_EIR] |= ENET_INT_TXF;
+            s->regs[ENET_EIR] |= int_txf;
         }
-        s->regs[ENET_EIR] |= ENET_INT_TXB;
+        s->regs[ENET_EIR] |= int_txb;
         bd.flags &= ~ENET_BD_R;
         /* Write back the modified descriptor.  */
         imx_fec_write_bd(&bd, addr);
         /* Advance to the next descriptor.  */
         if ((bd.flags & ENET_BD_W) != 0) {
-            addr = s->regs[ENET_TDSR];
+            addr = s->regs[tdsr];
         } else {
             addr += sizeof(bd);
         }
     }
 
-    s->tx_descriptor[0] = addr;
+    s->tx_descriptor[ring] = addr;
 
     imx_eth_update(s);
 }
@@ -508,7 +541,7 @@ static void imx_eth_do_tx(IMXFECState *s, uint32_t index)
     if (!s->is_fec && (s->regs[ENET_ECR] & ENET_ECR_EN1588)) {
         imx_enet_do_tx(s, index);
     } else {
-        imx_fec_do_tx(s);
+        imx_fec_do_tx(s, index);
     }
 }
 
@@ -516,15 +549,42 @@ static void imx_eth_enable_rx(IMXFECState *s, bool flush)
 {
     IMXFECBufDesc bd;
 
+    if (flush) {
+        /*
+         * A write to RDAR always activates the receive ring: like the real
+         * controller, only look at the descriptor when a frame arrives
+         * (imx_eth_rx_ready).  Checking it here would deadlock a guest
+         * that writes RDAR before it has handed the descriptor back.
+         */
+        s->regs[ENET_RDAR] = ENET_RDAR_RDAR;
+        qemu_flush_queued_packets(qemu_get_queue(s->nic));
+        return;
+    }
+
     imx_fec_read_bd(&bd, s->rx_descriptor);
 
     s->regs[ENET_RDAR] = (bd.flags & ENET_BD_E) ? ENET_RDAR_RDAR : 0;
 
     if (!s->regs[ENET_RDAR]) {
         trace_imx_eth_rx_bd_full();
-    } else if (flush) {
-        qemu_flush_queued_packets(qemu_get_queue(s->nic));
     }
+}
+
+/*
+ * Is the current receive descriptor free?  If not, the ring is full: stop
+ * receiving until the guest writes RDAR again.  The frame stays queued.
+ */
+static bool imx_eth_rx_ready(IMXFECState *s)
+{
+    IMXFECBufDesc bd;
+
+    imx_fec_read_bd(&bd, s->rx_descriptor);
+    if (!(bd.flags & ENET_BD_E)) {
+        s->regs[ENET_RDAR] = 0;
+        trace_imx_eth_rx_bd_full();
+        return false;
+    }
+    return true;
 }
 
 static void imx_eth_reset(DeviceState *d)
@@ -950,6 +1010,8 @@ static ssize_t imx_fec_receive(NetClientState *nc, const uint8_t *buf,
     uint8_t *crc_ptr;
     unsigned int buf_len;
     size_t size = len;
+    /* ENET only: RACC.SHIFT16 puts two padding bytes before the frame */
+    bool shift16 = !s->is_fec && (s->regs[ENET_RACC] & ENET_RACC_SHIFT16);
 
     trace_imx_fec_receive(size);
 
@@ -958,11 +1020,18 @@ static ssize_t imx_fec_receive(NetClientState *nc, const uint8_t *buf,
                       TYPE_IMX_FEC, __func__);
         return 0;
     }
+    if (!imx_eth_rx_ready(s)) {
+        return 0;
+    }
 
     crc = cpu_to_be32(crc32(~0, buf, size));
     /* Increase size by 4, loop below reads the last 4 bytes from crc_ptr. */
     size += 4;
     crc_ptr = (uint8_t *) &crc;
+
+    if (shift16) {
+        size += 2;
+    }
 
     /* Huge frames are truncated.  */
     if (size > ENET_MAX_FRAME_SIZE) {
@@ -1000,6 +1069,15 @@ static ssize_t imx_fec_receive(NetClientState *nc, const uint8_t *buf,
             buf_len += size - 4;
         }
         buf_addr = bd.data;
+        if (shift16) {
+            const uint8_t zeros[2] = { 0 };
+
+            dma_memory_write(&address_space_memory, buf_addr, zeros,
+                             sizeof(zeros), MEMTXATTRS_UNSPECIFIED);
+            buf_addr += sizeof(zeros);
+            buf_len -= sizeof(zeros);
+            shift16 = false;
+        }
         dma_memory_write(&address_space_memory, buf_addr, buf, buf_len,
                          MEMTXATTRS_UNSPECIFIED);
         buf += buf_len;
@@ -1052,6 +1130,9 @@ static ssize_t imx_enet_receive(NetClientState *nc, const uint8_t *buf,
     if (!s->regs[ENET_RDAR]) {
         qemu_log_mask(LOG_GUEST_ERROR, "[%s]%s: Unexpected packet\n",
                       TYPE_IMX_FEC, __func__);
+        return 0;
+    }
+    if (!imx_eth_rx_ready(s)) {
         return 0;
     }
 

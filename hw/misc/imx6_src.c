@@ -9,6 +9,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/misc/imx6_src.h"
 #include "migration/vmstate.h"
 #include "qemu/bitops.h"
@@ -81,9 +82,11 @@ static void imx6_src_reset(DeviceState *dev)
     memset(s->regs, 0, sizeof(s->regs));
 
     /* Set reset values */
-    s->regs[SRC_SCR] = 0x521;
+    s->regs[SRC_SCR] = s->scr_reset;
     s->regs[SRC_SRSR] = 0x1;
     s->regs[SRC_SIMR] = 0x1F;
+    s->regs[SRC_SBMR1] = s->sbmr1;
+    s->regs[SRC_SBMR2] = s->sbmr2;
 }
 
 static uint64_t imx6_src_read(void *opaque, hwaddr offset, unsigned size)
@@ -273,9 +276,18 @@ static void imx6_src_realize(DeviceState *dev, Error **errp)
     sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->iomem);
 }
 
+/* Boot mode pins / eFUSE boot configuration latched into SBMR1/SBMR2 */
+static const Property imx6_src_properties[] = {
+    DEFINE_PROP_UINT32("sbmr1", IMX6SRCState, sbmr1, 0),
+    DEFINE_PROP_UINT32("sbmr2", IMX6SRCState, sbmr2, 0),
+    DEFINE_PROP_UINT32("scr-reset", IMX6SRCState, scr_reset, 0x521),
+};
+
 static void imx6_src_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
+
+    device_class_set_props(dc, imx6_src_properties);
 
     dc->realize = imx6_src_realize;
     device_class_set_legacy_reset(dc, imx6_src_reset);

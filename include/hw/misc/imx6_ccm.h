@@ -194,6 +194,8 @@ struct IMX6CCMState {
     MemoryRegion ioccm;
     MemoryRegion ioanalog;
 
+    uint32_t digprog;
+
     uint32_t ccm[CCM_MAX];
     uint32_t analog[CCM_ANALOG_MAX];
 

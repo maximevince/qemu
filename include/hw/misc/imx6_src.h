@@ -68,6 +68,9 @@ struct IMX6SRCState {
     MemoryRegion iomem;
 
     uint32_t regs[SRC_MAX];
+    uint32_t sbmr1;
+    uint32_t sbmr2;
+    uint32_t scr_reset;
 
 };
 

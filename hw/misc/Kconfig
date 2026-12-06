@@ -89,6 +89,9 @@ config IVSHMEM_FLAT_DEVICE
 config ECCMEMCTL
     bool
 
+config IMX6SX_ADC
+    bool
+
 config IMX
     bool
     select PTIMER
